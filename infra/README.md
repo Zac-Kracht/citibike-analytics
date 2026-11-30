@@ -39,9 +39,28 @@ $ pip install -r requirements.txt
 
 At this point you can now synthesize the CloudFormation template for this code.
 
+## Building and deploying the API
+
+The API Lambda is packaged from `api/target/api-0.0.1-SNAPSHOT.jar`. Build that
+artifact before running CDK commands that synthesize or deploy the API stack.
+From the repository root, run:
+
+```sh
+cd api
+mvn clean package -DskipTests
+cd ../infra
+npx aws-cdk synth -c env=dev
 ```
-$ cdk synth
+
+To deploy locally, replace the `synth` command with:
+
+```sh
+npx aws-cdk deploy -c env=dev --all --require-approval never
 ```
+
+The GitHub Actions deploy workflow runs the same Maven packaging command before
+CDK deploy. If the JAR is missing, check that the Maven build completed
+successfully and that the CDK command is being run from the `infra` directory.
 
 To add additional dependencies, for example other CDK libraries, just add
 them to your `requirements.txt` file and rerun the `python -m pip install -r requirements.txt`

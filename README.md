@@ -29,6 +29,8 @@ aws logs delete-log-group --log-group-name /aws/lambda/citibike-ingestion-lambda
 ./mvnw clean compile
 ./mvnw spring-boot:run
 ./mvnw clean test
+./mvnw clean package
+
 
 docker rm -f dynamodb-local
 
@@ -106,6 +108,7 @@ disabled docks/bikes (caution icon)
 Legend (colors)
 dynamoV2 migration
 Make sure S3 lifecycle rules minimize cost
+Image for tab on the web
 create origin secret in prod
 prod stack
 claude/codex file/skills?

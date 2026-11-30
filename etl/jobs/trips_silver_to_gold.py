@@ -14,6 +14,7 @@ from citibike_etl.transformations.top_destinations import (
     filter_trips_to_months,
     get_last_three_complete_months,
     get_month_window,
+    get_three_months_ending_at,
 )
 from citibike_etl.utils.logging import get_logger
 
@@ -39,6 +40,38 @@ SILVER_TRIPS_S3_PATH = f"s3://{DATA_LAKE_BUCKET}/silver/trips/"
 SILVER_STATION_INFO_S3_PATH = f"s3://{DATA_LAKE_BUCKET}/silver/station_info/"
 GOLD_TOP_DESTINATIONS_S3_PATH = f"s3://{DATA_LAKE_BUCKET}/gold/top_destinations/"
 TOP_DESTINATIONS_LIMIT = 5
+
+
+def _get_months_for_run(now: datetime) -> list[tuple[int, int]] | None:
+    """Use the month's Bronze actually processed, or current-month fallback.
+
+    A workflow no-op should not publish a new snapshot. A workflow run that
+    processed data must have published its month from the Bronze job; fail
+    rather than silently generating a snapshot for the wrong period.
+    """
+    workflow_args = {"--WORKFLOW_NAME", "--WORKFLOW_RUN_ID"}
+    if not workflow_args.issubset(sys.argv):
+        return get_last_three_complete_months(now.date())
+
+    args = getResolvedOptions(sys.argv, ["WORKFLOW_NAME", "WORKFLOW_RUN_ID"])
+    workflow_properties = boto3.client("glue").get_workflow_run_properties(
+        Name=args["WORKFLOW_NAME"],
+        RunId=args["WORKFLOW_RUN_ID"],
+    )["RunProperties"]
+
+    if workflow_properties.get("trips_processed") == "false":
+        logger.info("Bronze to Silver processed no new trips; skipping Gold snapshot.")
+        return None
+
+    try:
+        latest_year = int(workflow_properties["trips_latest_year"])
+        latest_month = int(workflow_properties["trips_latest_month"])
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(
+            "Trips workflow did not provide the month processed by Bronze to Silver."
+        ) from error
+
+    return get_three_months_ending_at(latest_year, latest_month)
 
 
 def _write_gold_snapshot(snapshot_df) -> None:
@@ -86,7 +119,9 @@ def process_top_destinations() -> None:
     now = datetime.now(timezone.utc)
     snapshot_id = now.strftime("%Y%m%dT%H%M%S%fZ")
     generated_at = now.isoformat(timespec="microseconds").replace("+00:00", "Z")
-    months = get_last_three_complete_months(now.date())
+    months = _get_months_for_run(now)
+    if months is None:
+        return
     window_start, window_end = get_month_window(months)
 
     logger.info("Processing trip partitions for months: %s", months)

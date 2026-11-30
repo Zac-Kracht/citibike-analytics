@@ -15,6 +15,8 @@ Toggleable heatmap overlay on map
 # API Configuration
 Set `VITE_CITIBIKE_API_BASE_URL` in the web app's environment to the API origin, for example `http://localhost:8080` for local development. Vite embeds this value at build time, so production deployments must provide the production API origin during the frontend build.
 
+Mock API responses are disabled by default so local development uses the configured API. To use the MSW fixtures instead, set `VITE_ENABLE_MOCKS=true` in a local environment file. Restart the Vite dev server after changing either variable. If an older mock service worker is controlling the page, the app unregisters it and reloads once before using the live API.
+
 
 # TODO Phase 2
 Heatmap

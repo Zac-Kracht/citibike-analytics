@@ -261,7 +261,9 @@ class DataPipelineStack(Stack):
             glue_version="4.0",
             worker_type="G.1X",
             number_of_workers=4,
-            max_concurrent_runs=1,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(
+                max_concurrent_runs=1
+            ),
             timeout=15,
             max_retries=config.glue_config.max_retries,
             execution_class=config.glue_config.execution_class,
@@ -293,7 +295,9 @@ class DataPipelineStack(Stack):
             glue_version="4.0",
             worker_type="G.1X",
             number_of_workers=4,
-            max_concurrent_runs=1,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(
+                max_concurrent_runs=1
+            ),
             timeout=15,
             max_retries=config.glue_config.max_retries,
             execution_class=config.glue_config.execution_class,
@@ -324,6 +328,18 @@ class DataPipelineStack(Stack):
             description="Process newly arrived trips data from Bronze through Gold",
             max_concurrent_runs=1,
         )
+        trips_workflow_arn = self.format_arn(
+            service="glue",
+            resource="workflow",
+            resource_name=self.trips_workflow.name,
+        )
+        self.glue_role.add_to_policy(iam.PolicyStatement(
+            actions=[
+                "glue:GetWorkflowRunProperties",
+                "glue:PutWorkflowRunProperties",
+            ],
+            resources=[trips_workflow_arn],
+        ))
 
         self.trips_workflow_event_trigger = glue.CfnTrigger(
             self, f"TripsWorkflowEventTrigger",
@@ -367,15 +383,17 @@ class DataPipelineStack(Stack):
         )
         self.bronze_trips_event_role.add_to_policy(iam.PolicyStatement(
             actions=["glue:notifyEvent"],
-            resources=[self.trips_workflow.attr_arn],
+            resources=[trips_workflow_arn],
         ))
 
-        self.bronze_trips_event_rule = events.Rule(
+        self.bronze_trips_event_rule = events.CfnRule(
             self, f"BronzeTripsEventRule",
-            event_pattern=events.EventPattern(
-                source=["aws.s3"],
-                detail_type=["Object Created"],
-                detail={
+            name=f"citibike-etl-trips-bronze-event-rule-{config.env_name}",
+            state="ENABLED",
+            event_pattern={
+                "source": ["aws.s3"],
+                "detail-type": ["Object Created"],
+                "detail": {
                     "bucket": {"name": [self.s3_bucket.bucket_name]},
                     "object": {
                         "key": [
@@ -383,13 +401,14 @@ class DataPipelineStack(Stack):
                         ]
                     }
                 }
-            )
-        )
-        self.bronze_trips_event_rule.add_target(
-            targets.Arn(
-                self.trips_workflow.attr_arn,
-                role=self.bronze_trips_event_role,
-            )
+            },
+            targets=[
+                events.CfnRule.TargetProperty(
+                    arn=trips_workflow_arn,
+                    id="TripsETLWorkflow",
+                    role_arn=self.bronze_trips_event_role.role_arn,
+                )
+            ],
         )
         self.bronze_trips_event_rule.node.add_dependency(
             self.trips_workflow_event_trigger

@@ -14,15 +14,23 @@ def get_last_three_complete_months(reference_date: Optional[date] = None) -> lis
     """Return the three complete calendar months preceding reference_date's month."""
     reference_date = reference_date or date.today()
     year = reference_date.year
-    month = reference_date.month
+    month = reference_date.month - 1
+    if month == 0:
+        year -= 1
+        month = 12
+    return get_three_months_ending_at(year, month)
+
+
+def get_three_months_ending_at(year: int, month: int) -> list[tuple[int, int]]:
+    """Return a month and the two preceding months, newest first."""
     months = []
 
     for _ in range(3):
+        months.append((year, month))
         month -= 1
         if month == 0:
             month = 12
             year -= 1
-        months.append((year, month))
 
     return months
 
