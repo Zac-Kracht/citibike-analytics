@@ -198,7 +198,8 @@ describe('NewYorkMap station selection', () => {
 
         await waitFor(() => {
             expect(useTopDestinations).toHaveBeenLastCalledWith('station-2');
-            expect(screen.getByText('Destination Station')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: 'Destination Station' }))
+                .toBeInTheDocument();
         });
     });
 
