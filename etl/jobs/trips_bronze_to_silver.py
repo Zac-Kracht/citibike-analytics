@@ -10,7 +10,10 @@ from citibike_etl.utils.logging import get_logger
 
 logger = get_logger("trips_bronze_to_silver_etl")
 
-args = getResolvedOptions(sys.argv, ["JOB_NAME", "DATA_LAKE_BUCKET", "ENV_NAME"])
+args = getResolvedOptions(
+    sys.argv, 
+    ["JOB_NAME", "DATA_LAKE_BUCKET", "ENV_NAME"]
+)
 
 sc = SparkContext()
 glueContext = GlueContext(sc)
@@ -47,11 +50,12 @@ def _get_data_source():
         transformation_ctx=GLUE_BOOKMARK_CTX
     )
 
-def process_monthly_trips():
+def process_monthly_trips() -> None:
     bronze_trips_df = _get_data_source().toDF()
 
     if bronze_trips_df.rdd.isEmpty():
-        raise RuntimeError("No new bronze trips files to process.")
+        logger.info("No new bronze trips files to process; completing as a no-op.")
+        return
 
     silver_trips_df = transform_trips_bronze_to_silver(bronze_trips_df)
 
@@ -73,7 +77,7 @@ def main():
         raise e
 
     job.commit()
-    logger.info("GBFS Bronze to Silver Glue Job completed successfully.")
+    logger.info("Trips Bronze to Silver Glue job completed successfully.")
 
 if __name__ == "__main__":
     main()

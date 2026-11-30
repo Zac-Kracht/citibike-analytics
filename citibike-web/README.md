@@ -15,12 +15,6 @@ Toggleable heatmap overlay on map
 # API Configuration
 Set `VITE_CITIBIKE_API_BASE_URL` in the web app's environment to the API origin, for example `http://localhost:8080` for local development. Vite embeds this value at build time, so production deployments must provide the production API origin during the frontend build.
 
-# TODO Top 5 Destinations Panel
-- Database (Dynamo)
-- Silver to Gold Glue job
-- New API endpoint
-- Frontend Integration
-
 
 # TODO Phase 2
 Heatmap

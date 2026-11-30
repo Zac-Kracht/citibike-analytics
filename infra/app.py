@@ -49,6 +49,7 @@ api = APIStackV2(
     f"CitiBike-API-{config.env_name}",
     config,
     data_pipeline.live_station_status_table,
+    data_pipeline.top_destinations_table,
     network.vpc,
     env=cdk_env
 )

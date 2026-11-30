@@ -68,10 +68,28 @@ class DataPipelineStack(Stack):
         # DynamoDB
 
         self.live_station_status_table = dynamodb.Table(
-            self, f"LiveStationStatusDynamoTable",
+            self, "LiveStationStatusDynamoTable",
             table_name=f"citibike-live-station-status-{config.env_name}",
             partition_key=dynamodb.Attribute(
                 name="station_id",
+                type=dynamodb.AttributeType.STRING
+            ),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=REMOVAL_POLICY_MAP[config.removal_policy],
+            encryption=dynamodb.TableEncryption.AWS_MANAGED,
+            point_in_time_recovery=config.dynamo_config.point_in_time_recovery,
+            deletion_protection=config.dynamo_config.deletion_protection
+        )
+
+        self.top_destinations_table = dynamodb.Table(
+            self, "TopDestinationsDynamoTable",
+            table_name=f"citibike-top-destinations-{config.env_name}",
+            partition_key=dynamodb.Attribute(
+                name="PK",
+                type=dynamodb.AttributeType.STRING
+            ),
+            sort_key=dynamodb.Attribute(
+                name="SK",
                 type=dynamodb.AttributeType.STRING
             ),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
@@ -171,6 +189,7 @@ class DataPipelineStack(Stack):
         self.glue_role.add_managed_policy(iam.ManagedPolicy.from_aws_managed_policy_name("service-role/AWSGlueServiceRole"))
 
         self.s3_bucket.grant_read_write(self.glue_role)
+        self.top_destinations_table.grant_write_data(self.glue_role)
 
         self.etl_asset = s3_assets.Asset(
             self, f"ETLAsset",
@@ -242,6 +261,7 @@ class DataPipelineStack(Stack):
             glue_version="4.0",
             worker_type="G.1X",
             number_of_workers=4,
+            max_concurrent_runs=1,
             timeout=15,
             max_retries=config.glue_config.max_retries,
             execution_class=config.glue_config.execution_class,
@@ -260,6 +280,96 @@ class DataPipelineStack(Stack):
             }
         )
 
+        self.trips_silver_to_gold_script_asset = s3_assets.Asset(
+            self, f"TripsSilverToGoldScriptAsset",
+            path="../etl/jobs/trips_silver_to_gold.py"
+        )
+        self.trips_silver_to_gold_script_asset.grant_read(self.glue_role)
+
+        self.trips_silver_to_gold_glue_job = glue.CfnJob(
+            self, f"TripsSilverToGoldGlueJob",
+            name=f"citibike-etl-trips-silver-to-gold-{config.env_name}",
+            role=self.glue_role.role_arn,
+            glue_version="4.0",
+            worker_type="G.1X",
+            number_of_workers=4,
+            max_concurrent_runs=1,
+            timeout=15,
+            max_retries=config.glue_config.max_retries,
+            execution_class=config.glue_config.execution_class,
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl",
+                script_location=(
+                    f"s3://{self.trips_silver_to_gold_script_asset.s3_bucket_name}/"
+                    f"{self.trips_silver_to_gold_script_asset.s3_object_key}"
+                ),
+                python_version="3"
+            ),
+            default_arguments={
+                "--job-bookmark-option": "job-bookmark-disable",
+                "--enable-metrics": "true",
+                "--enable-continuous-cloudwatch-log": "true",
+                "--DATA_LAKE_BUCKET": self.s3_bucket.bucket_name,
+                "--ENV_NAME": config.env_name,
+                "--TOP_DESTINATIONS_TABLE_NAME": self.top_destinations_table.table_name,
+                "--extra-py-files": (
+                    f"s3://{self.etl_asset.s3_bucket_name}/{self.etl_asset.s3_object_key}"
+                ),
+            }
+        )
+
+        self.trips_workflow = glue.CfnWorkflow(
+            self, f"TripsETLWorkflow",
+            name=f"citibike-etl-trips-workflow-{config.env_name}",
+            description="Process newly arrived trips data from Bronze through Gold",
+            max_concurrent_runs=1,
+        )
+
+        self.trips_workflow_event_trigger = glue.CfnTrigger(
+            self, f"TripsWorkflowEventTrigger",
+            name=f"citibike-etl-trips-workflow-event-trigger-{config.env_name}",
+            type="EVENT",
+            workflow_name=self.trips_workflow.name,
+            actions=[
+                glue.CfnTrigger.ActionProperty(
+                    job_name=self.trips_glue_job.name
+                )
+            ],
+        )
+
+        self.trips_silver_to_gold_success_trigger = glue.CfnTrigger(
+            self, f"TripsSilverToGoldSuccessTrigger",
+            name=f"citibike-etl-trips-silver-to-gold-success-trigger-{config.env_name}",
+            type="CONDITIONAL",
+            workflow_name=self.trips_workflow.name,
+            predicate=glue.CfnTrigger.PredicateProperty(
+                conditions=[
+                    glue.CfnTrigger.ConditionProperty(
+                        job_name=self.trips_glue_job.name,
+                        state="SUCCEEDED",
+                        logical_operator="EQUALS",
+                    )
+                ],
+                logical="AND",
+            ),
+            actions=[
+                glue.CfnTrigger.ActionProperty(
+                    job_name=self.trips_silver_to_gold_glue_job.name
+                )
+            ],
+            start_on_creation=True,
+        )
+
+        self.bronze_trips_event_role = iam.Role(
+            self, f"BronzeTripsEventBridgeRole",
+            role_name=f"citibike-trips-eventbridge-glue-workflow-role-{config.env_name}",
+            assumed_by=iam.ServicePrincipal("events.amazonaws.com"),
+        )
+        self.bronze_trips_event_role.add_to_policy(iam.PolicyStatement(
+            actions=["glue:notifyEvent"],
+            resources=[self.trips_workflow.attr_arn],
+        ))
+
         self.bronze_trips_event_rule = events.Rule(
             self, f"BronzeTripsEventRule",
             event_pattern=events.EventPattern(
@@ -276,9 +386,11 @@ class DataPipelineStack(Stack):
             )
         )
         self.bronze_trips_event_rule.add_target(
-            targets.AwsApi(
-                service="Glue",
-                action="startJobRun",
-                parameters={"JobName": self.trips_glue_job.name}
+            targets.Arn(
+                self.trips_workflow.attr_arn,
+                role=self.bronze_trips_event_role,
             )
+        )
+        self.bronze_trips_event_rule.node.add_dependency(
+            self.trips_workflow_event_trigger
         )
