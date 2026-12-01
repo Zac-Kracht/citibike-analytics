@@ -1,132 +1,131 @@
-# citibike-analytics
-E2E New York City Citi Bike tracking platform including data ingestion, storage, retrieval, and hosting.
+# CitiBike Analytics
 
+An end-to-end, full stack application for exploring New York City Citi Bike stations and travel patterns. The platform ingests live GBFS feeds and monthly trip history, transforms them into analytics, serves station data through a Java API, and displays the results in an interactive map.
 
-# prereqs
-aws cdk (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
+> **Project status:** Active development. The project is not yet deployed as a public production demo. Live links and screenshots can be added here when available.
 
-# commands
+## What it does
 
-# Python env
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+- Displays Citi Bike stations on an interactive New York City map, including live station availability and capacity information.
+- Lets a user select a station to see its top five destinations, calculated from recent trip history.
+- Focuses the map on the selected station and its destinations; destination tiles can be hovered to preview a station and selected to explore it.
+- Ingests station information, station status, and monthly NYC and Jersey City trip history.
+- Keeps raw source data and processed datasets in an S3 data lake, while DynamoDB serves low-latency station and destination lookups.
+- Provides a dev environment and a production-oriented configuration through AWS CDK.
 
-# CDK Deploy
-nvm use 22
-aws login
-npx cdk deploy -c env=dev
-npx cdk destroy -c env=dev
+## Architecture
 
-for docker error:
-sudo usermod -aG docker $USER
-newgrp docker
+```mermaid
+flowchart LR
+    subgraph Sources[External data sources]
+        GBFS[NYC Citi Bike GBFS API<br/>Station info and status]
+        Trips[Citi Bike monthly trip history<br/>NYC and Jersey City archives]
+    end
 
-for loggroup error:
-aws logs delete-log-group --log-group-name /aws/lambda/citibike-ingestion-lambda-dev
+    subgraph Ingestion[AWS ingestion]
+        Schedules[EventBridge schedules]
+        Ingest[Python AWS Lambda<br/>GBFS polling and trip downloads]
+        Bronze[(Amazon S3<br/>Bronze raw data)]
+        Live[(DynamoDB<br/>Live station status)]
+    end
 
-# Local run/test API
-./mvnw clean compile
-./mvnw spring-boot:run
-./mvnw clean test
-./mvnw clean package
+    subgraph Processing[AWS Glue processing]
+        GbfsJob[GBFS Bronze to Silver<br/>Hourly Glue job]
+        TripsEvent[EventBridge object-created event<br/>Monthly success marker]
+        Workflow[Trips Glue Workflow]
+        TripsJob[Trips Bronze to Silver]
+        GoldJob[Trips Silver to Gold]
+        Silver[(Amazon S3<br/>Silver Parquet data)]
+        Gold[(Amazon S3<br/>Gold destination snapshots)]
+        Destinations[(DynamoDB<br/>Current snapshot pointer<br/>and ranked destinations)]
+    end
 
+    subgraph Serving[API and web application]
+        Gateway[API Gateway HTTP API]
+        Api[Java 21 Spring Boot<br/>Lambda with SnapStart]
+        Web[React and TypeScript<br/>MapLibre interactive map]
+    end
 
-docker rm -f dynamodb-local
+    GBFS --> Ingest
+    Trips --> Ingest
+    Schedules --> Ingest
+    Ingest --> Bronze
+    Ingest --> Live
+    Bronze --> GbfsJob
+    GbfsJob --> Silver
+    Bronze --> TripsEvent
+    TripsEvent --> Workflow
+    Workflow --> TripsJob
+    TripsJob --> Silver
+    TripsJob --> GoldJob
+    Silver --> GoldJob
+    GoldJob --> Gold
+    GoldJob --> Destinations
+    Live --> Api
+    Destinations --> Api
+    Web --> Gateway
+    Gateway --> Api
+    Api --> Gateway
+    Gateway --> Web
+```
 
-docker run -d \
-  --name dynamodb-local \
-  -p 8000:8000 \
-  amazon/dynamodb-local \
-  -jar DynamoDBLocal.jar -inMemory -sharedDb
+### Data flow
 
-aws dynamodb create-table \
-    --table-name citibike-station-status-local \
-    --attribute-definitions AttributeName=station_id,AttributeType=S \
-    --key-schema AttributeName=station_id,KeyType=HASH \
-    --billing-mode PAY_PER_REQUEST \
-    --endpoint-url http://localhost:8000 \
-    --region us-east-1
+1. Scheduled ingestion polls GBFS station status and station information. It writes raw JSON to S3 Bronze and updates the live station table in DynamoDB.
+2. Monthly ingestion downloads NYC and Jersey City trip archives, writes the CSV files to Bronze, and emits a `_SUCCESS` marker after both sources complete.
+3. Glue transforms GBFS JSON and trip CSVs into partitioned Parquet datasets in S3 Silver. The marker starts a Glue workflow that runs trips Bronze-to-Silver and then Silver-to-Gold on success.
+4. The Gold job uses the latest processed trip month and the two prior complete months to rank up to five destinations per station. It stores a historical snapshot in S3 and writes snapshot metadata and ranked destinations to DynamoDB for API reads.
+5. The Spring Boot API reads station and destination data from DynamoDB. It caches the full station list in memory and periodically refreshes it; destination data is retrieved for the selected station.
+6. The React application calls the API and renders station availability and destination exploration on the map.
 
-aws dynamodb list-tables \
-    --endpoint-url http://localhost:8000 \
-    --region us-east-1
+### API surface
 
-aws dynamodb put-item \
-    --table-name citibike-station-status-local \
-    --item '{
-        "station_id": {"S": "66dbf21d-0e22-4a0f-90e6-123456789abc"},
-        "station_name": {"S": "W 21 St & 6 Ave"},
-        "short_name": {"S": "6140.05"},
-        "num_bikes_available": {"N": "14"},
-        "num_ebikes_available": {"N": "3"},
-        "num_docks_available": {"N": "22"},
-        "is_installed": {"BOOL": true},
-        "is_renting": {"BOOL": true},
-        "is_returning": {"BOOL": true},
-        "latitude": {"N": "40.741721"},
-        "longitude": {"N": "-73.994156"},
-        "capacity": {"N": "39"},
-        "info_last_updated": {"N": "1724095349"},
-        "status_last_updated": {"N": "1724095349"}
-    }' \
-    --endpoint-url http://localhost:8000 \
-    --region us-east-1
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/v1/stations` | Return station details and current availability for the map |
+| `GET /api/v1/stations/{stationId}/top-destinations?limit=5` | Return the station's current destination snapshot and up to five ranked destinations; `limit` can be from 1 to 5 |
 
-# Ping dev API locally:
-export BASTION_INSTANCE_ID=$(aws ec2 describe-instances \
-  --filters "Name=instance-state-name,Values=running" \
-  --query "Reservations[*].Instances[?contains(Tags[?Key=='Name'].Value | [0], 'Bastion') || contains(Tags[?Key=='Name'].Value | [0], 'bastion')].InstanceId" \
-  --output text | awk '{print $1}')
+## Technology
 
-export INTERNAL_ALB_DNS_NAME=$(aws elbv2 describe-load-balancers \
-  --query "LoadBalancers[?Scheme=='internal'].DNSName" \
-  --output text | awk '{print $1}')
+| Area | Technologies |
+| --- | --- |
+| Web application | React, TypeScript, Vite, MapLibre GL, React Map GL, deck.gl, Tailwind CSS |
+| API | Java 21, Spring Boot, AWS SDK for Java, API Gateway HTTP API, AWS Lambda SnapStart |
+| Ingestion | Python 3.11, AWS Lambda, EventBridge, Citi Bike GBFS API, monthly trip archive downloads |
+| Data engineering | Python, PySpark, AWS Glue, Glue Workflows, Parquet |
+| Data storage | Amazon S3 data lake, DynamoDB |
+| Infrastructure and delivery | AWS CDK v2 (Python), GitHub Actions, GitHub OIDC deployment role |
+| Testing | Vitest and React Testing Library; JUnit; pytest; PySpark and Chispa; CDK assertions |
 
-aws ssm start-session \
-  --target "$BASTION_INSTANCE_ID" \
-  --document-name AWS-StartPortForwardingSessionToRemoteHost \
-  --parameters '{"host":["'$INTERNAL_ALB_DNS_NAME'"],"portNumber":["80"],"localPortNumber":["8080"]}'
+## Engineering highlights
 
-curl http://localhost:8080/api/v1/stations
+- Uses an on-demand API Lambda with SnapStart instead of keeping an API container service running continuously, matching the traffic profile of a portfolio application.
+- Separates frequently refreshed live station status from derived trip analytics, with data modeled around each read pattern.
+- Stores immutable, timestamped Gold snapshots in S3 and uses per-station `SNAPSHOT#CURRENT` metadata in DynamoDB to point API reads at the latest published snapshot.
+- Connects monthly processing through an event-driven Glue workflow, so Silver-to-Gold runs only after Bronze-to-Silver succeeds. No-op monthly ingestion does not publish an unnecessary snapshot.
+- Uses an in-memory API cache for the full station list to reduce repeated DynamoDB scans while keeping refresh frequency configurable.
+- Defines environment-specific infrastructure and access through CDK, including a private S3 data lake, scoped IAM grants, encrypted DynamoDB tables, and a production WAF configuration with origin-header verification, AWS managed rules, and rate limiting.
 
-# Push prod docker image
-prod docker:
-aws ecr get-login-password --region <YOUR_REGION> | docker login --username AWS --password-stdin <YOUR_ACCOUNT_ID>.dkr.ecr.<YOUR_REGION>.amazonaws.com
-docker build -t citibike-backend-api .
-docker tag citibike-backend-api:latest <YOUR_ACCOUNT_ID>.dkr.ecr.<YOUR_REGION>.amazonaws.com/citibike-backend-api:latest
-docker push <YOUR_ACCOUNT_ID>.dkr.ecr.<YOUR_REGION>.amazonaws.com/citibike-backend-api:latest
+## Repository map
 
-# Run frontend
-nvm use 22
-nvm alias default 22
-npm install (or npm install --legacy-peer-deps)
-npm run dev
+| Directory | Purpose |
+| --- | --- |
+| [`citibike-web/`](citibike-web/) | Interactive React map and destination panel |
+| [`api/`](api/) | Spring Boot REST API and Lambda handler |
+| [`lambda/`](lambda/) | GBFS and monthly trip ingestion function |
+| [`etl/`](etl/) | Glue job entry points and reusable PySpark transformations |
+| [`infra/`](infra/) | AWS CDK stacks and environment configuration |
 
-# TODO Phase 2
-Heatmap
-Daily average use graph
-Tab icon
-Mobile view
-Prod infra (secret, cloudFront, R53, domain)
+Each directory has its own README with local setup, tests, and build or deployment instructions:
 
-# TODO
-disabled docks/bikes (caution icon)
-Legend (colors)
-dynamoV2 migration
-Make sure S3 lifecycle rules minimize cost
-Image for tab on the web
-create origin secret in prod
-prod stack
-claude/codex file/skills?
-documentations/readme's
-code comments
-alerts about failed jobs
-alarms
-check for cyber threats
-vulnerability management/scanning
-makefiles
-multi language support
-front end accessibility
-claude skills
-Buy domain
+- [Web application](citibike-web/README.md)
+- [API](api/README.md)
+- [Ingestion Lambda](lambda/README.md)
+- [ETL](etl/README.md)
+- [AWS infrastructure](infra/README.md)
+
+## Development and local use
+
+The web application can run against either the dev API or its Mock Service Worker fixtures. The API, ingestion Lambda, ETL transformations, and CDK infrastructure each have their own local test and development setup. Start with the README for the component you want to work on; the [web app README](citibike-web/README.md) is the quickest way to explore the map locally.
+
+The main CI workflow runs API, Lambda, and ETL checks on relevant changes. On successful pushes to `main`, it builds the shaded API JAR and deploys the dev infrastructure using GitHub Actions OIDC. Frontend checks are configured separately in the web project workflow.
