@@ -1,5 +1,6 @@
 import sys
 
+import boto3
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext
 from awsglue.job import Job
@@ -10,7 +11,10 @@ from citibike_etl.utils.logging import get_logger
 
 logger = get_logger("trips_bronze_to_silver_etl")
 
-args = getResolvedOptions(sys.argv, ["JOB_NAME", "DATA_LAKE_BUCKET", "ENV_NAME"])
+args = getResolvedOptions(
+    sys.argv, 
+    ["JOB_NAME", "DATA_LAKE_BUCKET", "ENV_NAME"]
+)
 
 sc = SparkContext()
 glueContext = GlueContext(sc)
@@ -24,6 +28,26 @@ spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
 DATA_LAKE_BUCKET = args["DATA_LAKE_BUCKET"]
 SILVER_TRIPS_S3_PATH = f"s3://{DATA_LAKE_BUCKET}/silver/trips/"
 GLUE_BOOKMARK_CTX = "trips_bronze_to_silver_ctx"
+
+
+def _set_workflow_run_properties(properties: dict[str, str]) -> None:
+    """Share processing details with later jobs in the current Glue workflow."""
+    workflow_args = {"--WORKFLOW_NAME", "--WORKFLOW_RUN_ID"}
+    if not workflow_args.issubset(sys.argv):
+        return
+
+    args = getResolvedOptions(sys.argv, ["WORKFLOW_NAME", "WORKFLOW_RUN_ID"])
+    glue_client = boto3.client("glue")
+    current_properties = glue_client.get_workflow_run_properties(
+        Name=args["WORKFLOW_NAME"],
+        RunId=args["WORKFLOW_RUN_ID"],
+    )["RunProperties"]
+    current_properties.update(properties)
+    glue_client.put_workflow_run_properties(
+        Name=args["WORKFLOW_NAME"],
+        RunId=args["WORKFLOW_RUN_ID"],
+        RunProperties=current_properties,
+    )
 
 
 def _get_optional_arg(arg_name: str, default_value=None):
@@ -47,22 +71,40 @@ def _get_data_source():
         transformation_ctx=GLUE_BOOKMARK_CTX
     )
 
-def process_monthly_trips():
+def process_monthly_trips() -> None:
     bronze_trips_df = _get_data_source().toDF()
 
     if bronze_trips_df.rdd.isEmpty():
-        raise RuntimeError("No new bronze trips files to process.")
+        logger.info("No new bronze trips files to process; completing as a no-op.")
+        _set_workflow_run_properties({"trips_processed": "false"})
+        return
 
     silver_trips_df = transform_trips_bronze_to_silver(bronze_trips_df)
 
     silver_trips_df.cache()
     count = silver_trips_df.count()
+    if count == 0:
+        logger.info("No valid trips rows to write; completing as a no-op.")
+        silver_trips_df.unpersist()
+        _set_workflow_run_properties({"trips_processed": "false"})
+        return
+
+    latest_month = max(
+        (int(row.year), int(row.month))
+        for row in silver_trips_df.select("year", "month").distinct().collect()
+    )
     logger.info(f"Writing {count} rows for trips to {SILVER_TRIPS_S3_PATH}")
     silver_trips_df.show(n=10, truncate=False)
     logger.info(f"Writing silver parquet to: {SILVER_TRIPS_S3_PATH}")
 
     silver_trips_df.write.mode("append").partitionBy("year", "month").parquet(SILVER_TRIPS_S3_PATH)
     logger.info("Successfully wrote trips data to S3.")
+    _set_workflow_run_properties({
+        "trips_processed": "true",
+        "trips_latest_year": str(latest_month[0]),
+        "trips_latest_month": str(latest_month[1]),
+    })
+    silver_trips_df.unpersist()
 
 
 def main():
@@ -73,7 +115,7 @@ def main():
         raise e
 
     job.commit()
-    logger.info("GBFS Bronze to Silver Glue Job completed successfully.")
+    logger.info("Trips Bronze to Silver Glue job completed successfully.")
 
 if __name__ == "__main__":
     main()

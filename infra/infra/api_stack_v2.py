@@ -28,6 +28,7 @@ class APIStackV2(Stack):
         construct_id: str,
         config: EnvironmentConfig,
         live_station_table: dynamodb.ITable,
+        top_destinations_table: dynamodb.ITable,
         vpc: ec2.IVpc,
         **kwargs
         ) -> None:
@@ -63,12 +64,14 @@ class APIStackV2(Stack):
             snap_start=lambda_.SnapStartConf.ON_PUBLISHED_VERSIONS,
             environment={
                 "SPRING_PROFILES_ACTIVE": config.env_name,
-                "DYNAMODB_TABLE_NAME": live_station_table.table_name,
+                "DYNAMODB_STATIONS_TABLE_NAME": live_station_table.table_name,
+                "DYNAMODB_TOP_DESTINATIONS_TABLE_NAME": top_destinations_table.table_name,
                 "DYNAMO_TABLE_POLL_RATE": str(config.api_config.dynamo_poll_rate_ms)
             }
         )
 
         live_station_table.grant_read_data(self.lambda_fn)
+        top_destinations_table.grant_read_data(self.lambda_fn)
 
         self.lambda_version = self.lambda_fn.current_version
         self.lambda_alias = lambda_.Alias(
@@ -191,5 +194,3 @@ class APIStackV2(Stack):
             value=self.http_api.url,
             description="Secure API Gateway HTTP API Endpoint URL"
         )
-
-        

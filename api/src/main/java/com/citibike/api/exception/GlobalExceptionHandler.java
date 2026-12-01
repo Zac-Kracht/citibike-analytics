@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 
 import java.time.Instant;
@@ -13,6 +14,23 @@ import java.time.Instant;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleResponseStatusException(
+        ResponseStatusException ex,
+        HttpServletRequest request
+    ) {
+        HttpStatus status = HttpStatus.valueOf(ex.getStatusCode().value());
+        ErrorResponse error = ErrorResponse.builder()
+            .status(status.value())
+            .error(status.getReasonPhrase())
+            .message(ex.getReason() == null ? status.getReasonPhrase() : ex.getReason())
+            .path(request.getRequestURI())
+            .timestamp(Instant.now())
+            .build();
+
+        return ResponseEntity.status(status).body(error);
+    }
 
     @ExceptionHandler(DynamoDbException.class)
     public ResponseEntity<ErrorResponse> handleDynamoDbError(DynamoDbException ex, HttpServletRequest request) {

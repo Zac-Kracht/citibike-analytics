@@ -29,6 +29,8 @@ aws logs delete-log-group --log-group-name /aws/lambda/citibike-ingestion-lambda
 ./mvnw clean compile
 ./mvnw spring-boot:run
 ./mvnw clean test
+./mvnw clean package
+
 
 docker rm -f dynamodb-local
 
@@ -101,15 +103,22 @@ nvm alias default 22
 npm install (or npm install --legacy-peer-deps)
 npm run dev
 
+# TODO Phase 2
+Heatmap
+Daily average use graph
+Tab icon
+Mobile view
+Prod infra (secret, cloudFront, R53, domain)
+
 # TODO
 disabled docks/bikes (caution icon)
-Legend?
+Legend (colors)
 dynamoV2 migration
 Make sure S3 lifecycle rules minimize cost
+Image for tab on the web
 create origin secret in prod
-linter
 prod stack
-claude file?
+claude/codex file/skills?
 documentations/readme's
 code comments
 alerts about failed jobs

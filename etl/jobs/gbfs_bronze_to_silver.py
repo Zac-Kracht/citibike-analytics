@@ -13,7 +13,10 @@ from citibike_etl.utils.logging import get_logger
 
 logger = get_logger("gbfs_bronze_to_silver_etl")
 
-args = getResolvedOptions(sys.argv, ["JOB_NAME", "DATA_LAKE_BUCKET", "DATA_TO_PROCESS", "ENV_NAME"])
+args = getResolvedOptions(
+    sys.argv, 
+    ["JOB_NAME", "DATA_LAKE_BUCKET", "DATA_TO_PROCESS", "ENV_NAME"]
+)
 
 sc = SparkContext()
 glueContext = GlueContext(sc)
