@@ -103,6 +103,13 @@ nvm alias default 22
 npm install (or npm install --legacy-peer-deps)
 npm run dev
 
+# TODO Phase 2
+Heatmap
+Daily average use graph
+Tab icon
+Mobile view
+Prod infra (secret, cloudFront, R53, domain)
+
 # TODO
 disabled docks/bikes (caution icon)
 Legend (colors)
